@@ -41,6 +41,7 @@ pub enum Event {
     Ime(ImeEvent),
     Resize(i32, i32),
     SystemThemeChanged(bool),
+    FileDropped(std::path::PathBuf),
 }
 
 pub trait Application: 'static {

@@ -361,6 +361,7 @@ fn convert(e: iced::Event) -> Option<Event> {
         E::Window(iced::window::Event::Resized(s)) => {
             Event::Resize(s.width as i32, s.height as i32)
         }
+        E::Window(iced::window::Event::FileDropped(path)) => Event::FileDropped(path),
         E::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
             Event::ModifiersChanged(convert_modifiers(m))
         }
