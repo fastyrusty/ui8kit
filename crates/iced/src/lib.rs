@@ -1,0 +1,418 @@
+//! Iced backend for UI8Kit.
+//!
+//! With the default `gpu` feature the window renders with wgpu and falls back to
+//! tiny-skia on the CPU when no GPU adapter is available. Set
+//! `ICED_BACKEND=tiny-skia` (or call [`use_software_renderer`]) to force the CPU.
+//! Headless captures always use tiny-skia, so they match on every machine.
+
+use iced::{
+    Border, Color, Element, Font, Length, Pixels, Point, Rectangle, Renderer, Size,
+    advanced::{
+        Layout, Renderer as _, Widget, image, image::Renderer as _, layout, mouse, renderer,
+        renderer::Headless, text, text::Renderer as _, widget::Tree,
+    },
+};
+use ui8kit_core::*;
+
+fn color(rgb: u32) -> Color {
+    Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+/// Detect whether the host operating system currently prefers dark mode.
+pub fn system_is_dark() -> bool {
+    matches!(dark_light::detect(), Ok(dark_light::Mode::Dark))
+}
+
+/// System clipboard backed by `arboard`, falling back to `MemoryClipboard` in
+/// headless environments without a display server.
+pub struct SystemClipboard {
+    native: Option<arboard::Clipboard>,
+    fallback: MemoryClipboard,
+}
+
+impl Default for SystemClipboard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SystemClipboard {
+    pub fn new() -> Self {
+        Self {
+            native: arboard::Clipboard::new().ok(),
+            fallback: MemoryClipboard::default(),
+        }
+    }
+
+    pub fn is_native(&self) -> bool {
+        self.native.is_some()
+    }
+}
+
+impl Clipboard for SystemClipboard {
+    fn get_text(&mut self) -> Result<String, ClipboardError> {
+        if let Some(cb) = self.native.as_mut() {
+            cb.get_text()
+                .map_err(|e| ClipboardError::new(e.to_string()))
+        } else {
+            self.fallback.get_text()
+        }
+    }
+
+    fn set_text(&mut self, text: &str) -> Result<(), ClipboardError> {
+        if let Some(cb) = self.native.as_mut() {
+            cb.set_text(text.to_owned())
+                .map_err(|e| ClipboardError::new(e.to_string()))
+        } else {
+            self.fallback.set_text(text)
+        }
+    }
+}
+
+struct Surface(Scene);
+
+impl Widget<Event, iced::Theme, Renderer> for Surface {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+
+    fn draw(
+        &self,
+        _: &Tree,
+        r: &mut Renderer,
+        _: &iced::Theme,
+        _: &renderer::Style,
+        _: Layout<'_>,
+        _: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        for (rect, command) in self.0.commands() {
+            let b = Rectangle {
+                x: rect.x as f32,
+                y: rect.y as f32,
+                width: rect.w as f32,
+                height: rect.h as f32,
+            };
+            let Some(clip) = viewport.intersection(&b) else {
+                continue;
+            };
+            match command {
+                Draw::Quad {
+                    color: fill,
+                    opacity,
+                    edge,
+                    line,
+                    radius,
+                } => r.fill_quad(
+                    renderer::Quad {
+                        bounds: b,
+                        border: Border {
+                            color: color(*edge),
+                            width: *line as f32,
+                            radius: (*radius as f32).into(),
+                        },
+                        ..Default::default()
+                    },
+                    Color {
+                        a: *opacity,
+                        ..color(*fill)
+                    },
+                ),
+                Draw::Image(bitmap) => r.draw_image(
+                    image::Image::new(image::Handle::from_rgba(
+                        bitmap.width,
+                        bitmap.height,
+                        bitmap.pixels().to_vec(),
+                    )),
+                    b,
+                    clip,
+                ),
+                Draw::Text {
+                    color: ink,
+                    value,
+                    face,
+                    align,
+                } => {
+                    let (size, leading, bold) = face.metrics();
+                    let (x, align_x) = match align {
+                        Align::Left => (b.x, text::Alignment::Left),
+                        Align::Center => (b.center_x(), text::Alignment::Center),
+                        Align::Right => (b.x + b.width, text::Alignment::Right),
+                    };
+                    let font = Font {
+                        weight: if bold {
+                            iced::font::Weight::Semibold
+                        } else {
+                            iced::font::Weight::Normal
+                        },
+                        ..Font::with_name(SANS)
+                    };
+                    r.fill_text(
+                        text::Text {
+                            content: value.clone(),
+                            bounds: b.size(),
+                            font,
+                            size: Pixels(size as f32),
+                            line_height: text::LineHeight::Absolute(Pixels(leading as f32)),
+                            align_x,
+                            align_y: iced::alignment::Vertical::Center,
+                            shaping: text::Shaping::Advanced,
+                            wrapping: text::Wrapping::None,
+                        },
+                        Point::new(x, b.center_y()),
+                        color(*ink),
+                        clip,
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn view<A: Application>(app: &A) -> Element<'_, Event> {
+    Element::new(Surface(app.scene()))
+}
+
+fn convert_modifiers(m: iced::keyboard::Modifiers) -> Modifiers {
+    Modifiers {
+        shift: m.shift(),
+        ctrl: m.control(),
+        alt: m.alt(),
+        meta: m.logo(),
+    }
+}
+
+fn convert_button(button: mouse::Button) -> Option<MouseButton> {
+    match button {
+        mouse::Button::Left => Some(MouseButton::Left),
+        mouse::Button::Right => Some(MouseButton::Right),
+        mouse::Button::Middle => Some(MouseButton::Middle),
+        _ => None,
+    }
+}
+
+fn convert_named(named: iced::keyboard::key::Named) -> Option<&'static str> {
+    use iced::keyboard::key::Named;
+    Some(match named {
+        Named::Enter => "Enter",
+        Named::Tab => "Tab",
+        Named::Escape => "Escape",
+        Named::Backspace => "Backspace",
+        Named::Delete => "Delete",
+        Named::Space => "Space",
+        Named::ArrowLeft => "ArrowLeft",
+        Named::ArrowRight => "ArrowRight",
+        Named::ArrowUp => "ArrowUp",
+        Named::ArrowDown => "ArrowDown",
+        Named::Home => "Home",
+        Named::End => "End",
+        _ => return None,
+    })
+}
+
+fn convert(e: iced::Event) -> Option<Event> {
+    use iced::{
+        Event as E,
+        keyboard::{self, Key},
+    };
+    Some(match e {
+        E::Mouse(mouse::Event::CursorMoved { position }) => Event::Move(position.x, position.y),
+        E::Mouse(mouse::Event::CursorLeft) => Event::Move(-1., -1.),
+        E::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => Event::Down,
+        E::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Event::Up,
+        E::Mouse(mouse::Event::ButtonPressed(b)) => Event::MouseDown(convert_button(b)?),
+        E::Mouse(mouse::Event::ButtonReleased(b)) => Event::MouseUp(convert_button(b)?),
+        E::Mouse(mouse::Event::WheelScrolled { delta }) => match delta {
+            mouse::ScrollDelta::Lines { x, y } => {
+                if x.abs() > 0.01 {
+                    Event::ScrollDelta(-x * 32., -y * 32.)
+                } else {
+                    Event::Scroll((-y * 4.).round() as i32)
+                }
+            }
+            mouse::ScrollDelta::Pixels { x, y } => {
+                if x.abs() > 0.01 {
+                    Event::ScrollDelta(-x, -y)
+                } else {
+                    Event::Scroll((-y / UNIT as f32).round() as i32)
+                }
+            }
+        },
+        E::Window(iced::window::Event::Resized(s)) => {
+            Event::Resize(s.width as i32, s.height as i32)
+        }
+        E::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
+            Event::ModifiersChanged(convert_modifiers(m))
+        }
+        E::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            text,
+            ..
+        }) => {
+            let mods = convert_modifiers(modifiers);
+            let key_name = match &key {
+                Key::Named(n) => convert_named(*n).map(str::to_string),
+                Key::Character(c) => Some(c.to_string()),
+                Key::Unidentified => None,
+            };
+            let text_str = text.map(|t| t.to_string());
+            if mods.command() || mods.alt {
+                Event::KeyPress {
+                    key: key_name?,
+                    text: text_str,
+                    modifiers: mods,
+                }
+            } else if let Some(name) = key_name {
+                if matches!(
+                    name.as_str(),
+                    "Enter" | "Tab" | "Escape" | "Backspace" | "Delete" | "ArrowLeft"
+                        | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End"
+                ) {
+                    Event::Key(name)
+                } else if let Some(t) = text_str {
+                    Event::Key(t)
+                } else {
+                    Event::Key(name)
+                }
+            } else {
+                Event::Key(text_str?)
+            }
+        }
+        E::InputMethod(im) => match im {
+            iced::advanced::input_method::Event::Opened => Event::Ime(ImeEvent::Enabled),
+            iced::advanced::input_method::Event::Preedit(text, cursor) => {
+                Event::Ime(ImeEvent::Preedit {
+                    text,
+                    cursor: cursor.map(|r| (r.start, r.end)),
+                })
+            }
+            iced::advanced::input_method::Event::Commit(text) => Event::Ime(ImeEvent::Commit(text)),
+            iced::advanced::input_method::Event::Closed => Event::Ime(ImeEvent::Disabled),
+        },
+        _ => return None,
+    })
+}
+
+/// The renderers this build can open windows with, in order of preference.
+pub fn renderers() -> &'static str {
+    if cfg!(feature = "gpu") {
+        "wgpu (GPU), tiny-skia (CPU fallback)"
+    } else {
+        "tiny-skia (CPU)"
+    }
+}
+
+/// Force the tiny-skia CPU renderer for windows opened later. Call it at the
+/// start of main, before other threads exist.
+pub fn use_software_renderer() {
+    // SAFETY: called during single-threaded startup, before Iced or any other
+    // code spawns threads that read the environment.
+    unsafe { std::env::set_var("ICED_BACKEND", "tiny-skia") }
+}
+
+pub fn run<A: Application + Clone>(app: A) -> Result<(), String> {
+    run_with_title("UI8Kit", app)
+}
+
+pub fn run_with_title<A: Application + Clone>(title: &'static str, app: A) -> Result<(), String> {
+    let scene = app.scene();
+    iced::application(
+        move || app.clone(),
+        |state: &mut A, event| state.update(event),
+        view::<A>,
+    )
+    .title(title)
+    .font(REGULAR)
+    .font(SEMIBOLD)
+    .window(iced::window::Settings {
+        size: Size::new(scene.width as f32, scene.height as f32),
+        min_size: Some(Size::new(PHONE as f32, PHONE as f32)),
+        ..Default::default()
+    })
+    .subscription(|_| iced::event::listen_with(|e, _, _| convert(e)))
+    .run()
+    .map_err(|e| e.to_string())
+}
+
+/// Render a frame into packed RGB bytes with the same widget as the desktop app.
+pub fn capture(scene: Scene) -> Result<Vec<u8>, String> {
+    use iced_runtime::UserInterface;
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let mut fonts = iced_graphics::text::font_system().write().unwrap();
+        for f in [REGULAR, SEMIBOLD] {
+            fonts.load_font(std::borrow::Cow::Borrowed(f))
+        }
+    });
+    let (w, h) = (scene.width, scene.height);
+    let (font, size) = (Font::with_name(SANS), Pixels(Face::Body.metrics().0 as f32));
+    #[cfg(feature = "gpu")]
+    let mut renderer = Renderer::Secondary(iced_tiny_skia::Renderer::new(font, size));
+    #[cfg(not(feature = "gpu"))]
+    let mut renderer = Renderer::new(font, size);
+    let mut ui = UserInterface::build(
+        Element::new(Surface(scene)),
+        Size::new(w as f32, h as f32),
+        Default::default(),
+        &mut renderer,
+    );
+    ui.draw(
+        &mut renderer,
+        &iced::Theme::Light,
+        &Default::default(),
+        mouse::Cursor::Unavailable,
+    );
+    let rgba = renderer.screenshot(Size::new(w as u32, h as u32), 1., Color::WHITE);
+    Ok(rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| p[..3].iter().copied())
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translates_logical_coordinates_and_pointer_buttons() {
+        let event = iced::Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(32., 48.),
+        });
+        assert!(matches!(convert(event), Some(Event::Move(32., 48.))));
+        assert!(matches!(
+            convert(iced::Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left
+            ))),
+            Some(Event::Down)
+        ));
+        assert!(matches!(
+            convert(iced::Event::Mouse(mouse::Event::ButtonReleased(
+                mouse::Button::Left
+            ))),
+            Some(Event::Up)
+        ));
+        assert!(matches!(
+            convert(iced::Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Right
+            ))),
+            Some(Event::MouseDown(MouseButton::Right))
+        ));
+    }
+
+    #[test]
+    fn translates_ime_events() {
+        assert_eq!(
+            convert(iced::Event::InputMethod(
+                iced::advanced::input_method::Event::Commit("hello".into())
+            )),
+            Some(Event::Ime(ImeEvent::Commit("hello".into())))
+        );
+    }
+}

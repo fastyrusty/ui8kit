@@ -1,0 +1,8 @@
+{
+  "id": "native.slot",
+  "parts": [{
+    "name": "Slot", "docs": "Insert the supplied atom by name or render the fallback content.",
+    "acceptsChildren": true,
+    "props": [{"name":"Name","type":"string","docs":"Key for the insertion point."}]
+  }]
+}

@@ -1,0 +1,20 @@
+[package]
+name = "ui8kit-iced"
+description = "Iced renderer, OS theme detection, and system clipboard adapter for ui8kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["gpu"]
+gpu = ["iced/wgpu"]
+
+[dependencies]
+arboard = "3"
+dark-light = "2"
+iced = { version = "=0.14.0", default-features = false, features = ["advanced", "image-without-codecs", "tiny-skia", "thread-pool", "x11", "wayland"] }
+iced_graphics = "=0.14.0"
+iced_runtime = "=0.14.0"
+iced_tiny_skia = "=0.14.0"
+ui8kit-core = { path = "../core" }

@@ -1,0 +1,29 @@
+[workspace]
+members = ["crates/core", "crates/iced"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/fastyrusty/ui8kit"
+
+[package]
+name = "ui8kit"
+description = "Native Rust UI8Kit primitives, desktop input foundations, and Iced renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["iced"]
+iced = ["dep:ui8kit-iced"]
+gpu = ["ui8kit-iced/gpu"]
+
+[dependencies]
+ui8kit-core = { path = "crates/core" }
+ui8kit-iced = { path = "crates/iced", optional = true, default-features = false }
+
+[profile.dev]
+debug = 0
