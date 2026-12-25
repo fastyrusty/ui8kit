@@ -1,9 +1,14 @@
 //! Shared presentation of the atomic parts. Adapters draw only these three instructions.
 use crate::*;
 use Role::*;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+static NEXT_BITMAP_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Debug)]
 pub struct Bitmap {
+    id: u64,
     pub width: u32,
     pub height: u32,
     rgba: Arc<[u8]>,
@@ -17,10 +22,14 @@ impl Bitmap {
                 .checked_mul(4)?
                 == pixels.len())
         .then(|| Self {
+            id: NEXT_BITMAP_ID.fetch_add(1, Ordering::Relaxed),
             width,
             height,
             rgba: pixels.into(),
         })
+    }
+    pub fn id(&self) -> u64 {
+        self.id
     }
     pub fn pixels(&self) -> &[u8] {
         &self.rgba

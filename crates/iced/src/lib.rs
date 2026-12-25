@@ -133,6 +133,100 @@ impl Clipboard for SystemClipboard {
     }
 }
 
+/// Runtime frame timing and renderer diagnostics captured during `Surface::draw`.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameStats {
+    pub draw_ms: f32,
+    pub fps: f32,
+    pub commands: usize,
+    pub texts: usize,
+    pub backend: &'static str,
+}
+
+impl Default for FrameStats {
+    fn default() -> Self {
+        Self {
+            draw_ms: 0.0,
+            fps: 0.0,
+            commands: 0,
+            texts: 0,
+            backend: renderers(),
+        }
+    }
+}
+
+struct FrameClock {
+    stats: FrameStats,
+    last_draw: Option<std::time::Instant>,
+}
+
+static FRAME_CLOCK: std::sync::OnceLock<std::sync::Mutex<FrameClock>> = std::sync::OnceLock::new();
+
+fn record_frame_stats(draw_ms: f32, commands: usize, texts: usize, backend: &'static str) {
+    let lock = FRAME_CLOCK.get_or_init(|| {
+        std::sync::Mutex::new(FrameClock {
+            stats: FrameStats::default(),
+            last_draw: None,
+        })
+    });
+    if let Ok(mut clock) = lock.lock() {
+        let now = std::time::Instant::now();
+        let fps = if let Some(prev) = clock.last_draw {
+            let dt = now.duration_since(prev).as_secs_f32();
+            if dt > 0.0005 && dt < 2.0 {
+                let inst = (1.0 / dt).min(240.0);
+                if clock.stats.fps > 0.1 {
+                    clock.stats.fps * 0.8 + inst * 0.2
+                } else {
+                    inst
+                }
+            } else {
+                clock.stats.fps
+            }
+        } else {
+            0.0
+        };
+        clock.last_draw = Some(now);
+        clock.stats = FrameStats {
+            draw_ms,
+            fps,
+            commands,
+            texts,
+            backend,
+        };
+    }
+}
+
+/// Return the most recent frame timing and active backend info.
+pub fn last_frame_stats() -> FrameStats {
+    FRAME_CLOCK
+        .get()
+        .and_then(|m| m.lock().ok().map(|c| c.stats))
+        .unwrap_or_default()
+}
+
+fn cached_image_handle(bitmap: &Bitmap) -> image::Handle {
+    thread_local! {
+        static HANDLES: std::cell::RefCell<std::collections::HashMap<u64, image::Handle>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    HANDLES.with_borrow_mut(|cache| {
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache
+            .entry(bitmap.id())
+            .or_insert_with(|| {
+                image::Handle::from_rgba(
+                    bitmap.width,
+                    bitmap.height,
+                    bitmap.pixels().to_vec(),
+                )
+            })
+            .clone()
+    })
+}
+
 struct Surface(Scene);
 
 impl Widget<Event, iced::Theme, Renderer> for Surface {
@@ -154,6 +248,8 @@ impl Widget<Event, iced::Theme, Renderer> for Surface {
         _: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        let t0 = std::time::Instant::now();
+        let mut texts = 0usize;
         for (rect, command) in self.0.commands() {
             let b = Rectangle {
                 x: rect.x as f32,
@@ -187,11 +283,7 @@ impl Widget<Event, iced::Theme, Renderer> for Surface {
                     },
                 ),
                 Draw::Image(bitmap) => r.draw_image(
-                    image::Image::new(image::Handle::from_rgba(
-                        bitmap.width,
-                        bitmap.height,
-                        bitmap.pixels().to_vec(),
-                    )),
+                    image::Image::new(cached_image_handle(bitmap)),
                     b,
                     clip,
                 ),
@@ -201,6 +293,7 @@ impl Widget<Event, iced::Theme, Renderer> for Surface {
                     face,
                     align,
                 } => {
+                    texts += 1;
                     let (size, leading, bold) = face.metrics();
                     let (x, align_x) = match align {
                         Align::Left => (b.x, text::Alignment::Left),
@@ -224,7 +317,11 @@ impl Widget<Event, iced::Theme, Renderer> for Surface {
                             line_height: text::LineHeight::Absolute(Pixels(leading as f32)),
                             align_x,
                             align_y: iced::alignment::Vertical::Center,
-                            shaping: text::Shaping::Advanced,
+                            shaping: if value.is_ascii() {
+                                text::Shaping::Basic
+                            } else {
+                                text::Shaping::Advanced
+                            },
                             wrapping: text::Wrapping::None,
                         },
                         Point::new(x, b.center_y()),
@@ -242,6 +339,7 @@ impl Widget<Event, iced::Theme, Renderer> for Surface {
                     italic,
                     align,
                 } => {
+                    texts += 1;
                     let (x, align_x) = match align {
                         Align::Left => (b.x, text::Alignment::Left),
                         Align::Center => (b.center_x(), text::Alignment::Center),
@@ -276,7 +374,11 @@ impl Widget<Event, iced::Theme, Renderer> for Surface {
                             line_height: text::LineHeight::Absolute(Pixels(lh)),
                             align_x,
                             align_y: iced::alignment::Vertical::Top,
-                            shaping: text::Shaping::Advanced,
+                            shaping: if value.is_ascii() {
+                                text::Shaping::Basic
+                            } else {
+                                text::Shaping::Advanced
+                            },
                             wrapping: text::Wrapping::WordOrGlyph,
                         },
                         Point::new(x, b.y),
@@ -286,6 +388,19 @@ impl Widget<Event, iced::Theme, Renderer> for Surface {
                 }
             }
         }
+        #[cfg(feature = "gpu")]
+        let backend = match r {
+            Renderer::Primary(_) => "wgpu (GPU)",
+            Renderer::Secondary(_) => "tiny-skia (CPU fallback)",
+        };
+        #[cfg(not(feature = "gpu"))]
+        let backend = "tiny-skia (CPU)";
+        record_frame_stats(
+            t0.elapsed().as_secs_f32() * 1000.0,
+            self.0.commands().len(),
+            texts,
+            backend,
+        );
     }
 }
 
@@ -326,6 +441,18 @@ fn convert_named(named: iced::keyboard::key::Named) -> Option<&'static str> {
         Named::ArrowDown => "ArrowDown",
         Named::Home => "Home",
         Named::End => "End",
+        Named::F1 => "F1",
+        Named::F2 => "F2",
+        Named::F3 => "F3",
+        Named::F4 => "F4",
+        Named::F5 => "F5",
+        Named::F6 => "F6",
+        Named::F7 => "F7",
+        Named::F8 => "F8",
+        Named::F9 => "F9",
+        Named::F10 => "F10",
+        Named::F11 => "F11",
+        Named::F12 => "F12",
         _ => return None,
     })
 }
@@ -389,6 +516,8 @@ fn convert(e: iced::Event) -> Option<Event> {
                     name.as_str(),
                     "Enter" | "Tab" | "Escape" | "Backspace" | "Delete" | "ArrowLeft"
                         | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End"
+                        | "F1" | "F2" | "F3" | "F4" | "F5" | "F6"
+                        | "F7" | "F8" | "F9" | "F10" | "F11" | "F12"
                 ) {
                     Event::Key(name)
                 } else if let Some(t) = text_str {
@@ -546,5 +675,25 @@ mod tests {
             )),
             Some(Event::Ime(ImeEvent::Commit("hello".into())))
         );
+    }
+
+    #[test]
+    fn translates_f3_key_and_caches_bitmap_handles() {
+        let ev = iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::F3),
+            modified_key: iced::keyboard::Key::Named(iced::keyboard::key::Named::F3),
+            physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::F3),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        });
+        assert_eq!(convert(ev), Some(Event::Key("F3".into())));
+        let b1 = Bitmap::new(2, 2, vec![255; 16]).unwrap();
+        let b2 = b1.clone();
+        assert_eq!(b1.id(), b2.id());
+        let h1 = cached_image_handle(&b1);
+        let h2 = cached_image_handle(&b2);
+        assert_eq!(h1, h2);
     }
 }

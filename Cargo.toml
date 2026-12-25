@@ -17,7 +17,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["iced"]
+default = ["iced", "gpu"]
 iced = ["dep:ui8kit-iced"]
 gpu = ["ui8kit-iced/gpu"]
 
