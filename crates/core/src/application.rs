@@ -33,6 +33,7 @@ pub enum Event {
     ScrollDelta(f32, f32),
     ModifiersChanged(Modifiers),
     Key(String),
+    KeyUp(String),
     KeyPress {
         key: String,
         text: Option<String>,

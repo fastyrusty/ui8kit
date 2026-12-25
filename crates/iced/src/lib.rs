@@ -400,6 +400,14 @@ fn convert(e: iced::Event) -> Option<Event> {
                 Event::Key(text_str?)
             }
         }
+        E::Keyboard(keyboard::Event::KeyReleased { key, .. }) => {
+            let key_name = match &key {
+                Key::Named(n) => convert_named(*n).map(str::to_string),
+                Key::Character(c) => Some(c.to_string()),
+                Key::Unidentified => None,
+            };
+            Event::KeyUp(key_name?)
+        }
         E::InputMethod(im) => match im {
             iced::advanced::input_method::Event::Opened => Event::Ime(ImeEvent::Enabled),
             iced::advanced::input_method::Event::Preedit(text, cursor) => {
