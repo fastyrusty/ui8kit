@@ -14,6 +14,70 @@ use iced::{
 };
 use ui8kit_core::*;
 
+
+static EXTRA_FONTS: std::sync::OnceLock<std::sync::Mutex<Vec<&'static [u8]>>> =
+    std::sync::OnceLock::new();
+static INTERNED_FAMILIES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<&'static str>>,
+> = std::sync::OnceLock::new();
+
+fn intern_family(name: &str) -> &'static str {
+    let set = INTERNED_FAMILIES
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    let mut guard = set.lock().unwrap();
+    if let Some(&existing) = guard.get(name) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    guard.insert(leaked);
+    leaked
+}
+
+/// Register a TTF/OTF font from raw bytes for both live windows and headless captures.
+pub fn register_font_bytes(bytes: Vec<u8>) {
+    let leaked: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+    let list = EXTRA_FONTS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    list.lock().unwrap().push(leaked);
+    if let Ok(mut fonts) = iced_graphics::text::font_system().write() {
+        fonts.load_font(std::borrow::Cow::Borrowed(leaked));
+    }
+}
+
+/// Recursively load all `.ttf`, `.otf`, and `.ttc` font files from `dir`.
+pub fn load_fonts_from_dir(dir: &std::path::Path) -> usize {
+    let mut count = 0usize;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            count += load_fonts_from_dir(&path);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str())
+            && matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc")
+            && let Ok(bytes) = std::fs::read(&path)
+        {
+            register_font_bytes(bytes);
+            count += 1;
+        }
+    }
+    count
+}
+
+fn map_weight(weight: u16) -> iced::font::Weight {
+    match weight {
+        0..=150 => iced::font::Weight::Thin,
+        151..=250 => iced::font::Weight::ExtraLight,
+        251..=350 => iced::font::Weight::Light,
+        351..=450 => iced::font::Weight::Normal,
+        451..=550 => iced::font::Weight::Medium,
+        551..=650 => iced::font::Weight::Semibold,
+        651..=750 => iced::font::Weight::Bold,
+        751..=850 => iced::font::Weight::ExtraBold,
+        _ => iced::font::Weight::Black,
+    }
+}
+
 fn color(rgb: u32) -> Color {
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
@@ -164,6 +228,58 @@ impl Widget<Event, iced::Theme, Renderer> for Surface {
                             wrapping: text::Wrapping::None,
                         },
                         Point::new(x, b.center_y()),
+                        color(*ink),
+                        clip,
+                    )
+                }
+                Draw::StyledText {
+                    color: ink,
+                    value,
+                    family,
+                    size,
+                    line_height,
+                    weight,
+                    italic,
+                    align,
+                } => {
+                    let (x, align_x) = match align {
+                        Align::Left => (b.x, text::Alignment::Left),
+                        Align::Center => (b.center_x(), text::Alignment::Center),
+                        Align::Right => (b.x + b.width, text::Alignment::Right),
+                    };
+                    let fam_name = family
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(intern_family)
+                        .unwrap_or(SANS);
+                    let font = Font {
+                        weight: map_weight(*weight),
+                        style: if *italic {
+                            iced::font::Style::Italic
+                        } else {
+                            iced::font::Style::Normal
+                        },
+                        ..Font::with_name(fam_name)
+                    };
+                    let px = (*size).max(4.0);
+                    let lh = if *line_height > 0.0 {
+                        *line_height
+                    } else {
+                        px * 1.25
+                    };
+                    r.fill_text(
+                        text::Text {
+                            content: value.clone(),
+                            bounds: b.size(),
+                            font,
+                            size: Pixels(px),
+                            line_height: text::LineHeight::Absolute(Pixels(lh)),
+                            align_x,
+                            align_y: iced::alignment::Vertical::Top,
+                            shaping: text::Shaping::Advanced,
+                            wrapping: text::Wrapping::WordOrGlyph,
+                        },
+                        Point::new(x, b.y),
                         color(*ink),
                         clip,
                     )
@@ -349,6 +465,13 @@ pub fn capture(scene: Scene) -> Result<Vec<u8>, String> {
             fonts.load_font(std::borrow::Cow::Borrowed(f))
         }
     });
+    if let Some(extra) = EXTRA_FONTS.get()
+        && let Ok(mut fonts) = iced_graphics::text::font_system().write()
+    {
+        for &bytes in extra.lock().unwrap().iter() {
+            fonts.load_font(std::borrow::Cow::Borrowed(bytes));
+        }
+    }
     let (w, h) = (scene.width, scene.height);
     let (font, size) = (Font::with_name(SANS), Pixels(Face::Body.metrics().0 as f32));
     #[cfg(feature = "gpu")]

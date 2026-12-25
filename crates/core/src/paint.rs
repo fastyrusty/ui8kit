@@ -41,6 +41,17 @@ pub enum Draw {
         face: Face,
         align: Align,
     },
+    /// Custom-styled text for canvas documents (arbitrary font family, size, weight, wrapping).
+    StyledText {
+        color: u32,
+        value: String,
+        family: Option<String>,
+        size: f32,
+        line_height: f32,
+        weight: u16,
+        italic: bool,
+        align: Align,
+    },
     Image(Bitmap),
 }
 #[derive(Debug, Clone)]
