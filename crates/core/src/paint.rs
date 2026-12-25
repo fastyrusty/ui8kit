@@ -57,6 +57,28 @@ pub struct Interaction {
     pub pressed: String,
 }
 impl Scene {
+    pub fn new(width: i32, height: i32) -> Self {
+        Self {
+            width,
+            height,
+            commands: Vec::new(),
+            hits: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, rect: Rect, draw: Draw) {
+        self.commands.push((rect, draw));
+    }
+
+    pub fn push_hit(&mut self, rect: Rect, id: impl Into<String>) {
+        self.hits.push((rect, id.into()));
+    }
+
+    pub fn extend(&mut self, other: Scene) {
+        self.commands.extend(other.commands);
+        self.hits.extend(other.hits);
+    }
+
     /// Backends may inspect resolved instructions, but only the core can emit them.
     pub fn commands(&self) -> &[(Rect, Draw)] {
         &self.commands
@@ -147,6 +169,11 @@ impl Scene {
         });
         self.commands
             .push((center(r, size, size), Draw::Image(image)))
+    }
+
+    /// Rasterize an embedded or host-registered SVG icon into a centered Draw::Image command.
+    pub fn push_icon(&mut self, r: Rect, name: &str, size: i32, color: u32) {
+        self.glyph(r, name, size, color);
     }
 }
 fn center(r: Rect, w: i32, h: i32) -> Rect {
