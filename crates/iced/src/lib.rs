@@ -238,6 +238,29 @@ impl Widget<Event, iced::Theme, Renderer> for Surface {
         layout::Node::new(limits.max())
     }
 
+    fn mouse_interaction(
+        &self,
+        _state: &iced::advanced::widget::Tree,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        use ui8kit_core::CursorIcon;
+        match self.0.cursor {
+            CursorIcon::Default => mouse::Interaction::Idle,
+            CursorIcon::Pointer => mouse::Interaction::Pointer,
+            CursorIcon::Text => mouse::Interaction::Text,
+            CursorIcon::Grab => mouse::Interaction::Grab,
+            CursorIcon::Grabbing => mouse::Interaction::Grabbing,
+            CursorIcon::Crosshair => mouse::Interaction::Crosshair,
+            CursorIcon::ResizeEW => mouse::Interaction::ResizingHorizontally,
+            CursorIcon::ResizeNS => mouse::Interaction::ResizingVertically,
+            CursorIcon::ResizeNWSE => mouse::Interaction::ResizingDiagonallyDown,
+            CursorIcon::ResizeNESW => mouse::Interaction::ResizingDiagonallyUp,
+        }
+    }
+
     fn draw(
         &self,
         _: &Tree,

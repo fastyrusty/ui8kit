@@ -63,12 +63,28 @@ pub enum Draw {
     },
     Image(Bitmap),
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CursorIcon {
+    #[default]
+    Default,
+    Pointer,
+    Text,
+    Grab,
+    Grabbing,
+    Crosshair,
+    ResizeEW,
+    ResizeNS,
+    ResizeNWSE,
+    ResizeNESW,
+}
+
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub width: i32,
     pub height: i32,
     commands: Vec<(Rect, Draw)>,
     hits: Vec<(Rect, String)>,
+    pub cursor: CursorIcon,
 }
 #[derive(Default, Debug, Clone)]
 pub struct Interaction {
@@ -83,6 +99,7 @@ impl Scene {
             height,
             commands: Vec::new(),
             hits: Vec::new(),
+            cursor: CursorIcon::Default,
         }
     }
 
@@ -92,6 +109,10 @@ impl Scene {
 
     pub fn push_hit(&mut self, rect: Rect, id: impl Into<String>) {
         self.hits.push((rect, id.into()));
+    }
+
+    pub fn set_cursor(&mut self, cursor: CursorIcon) {
+        self.cursor = cursor;
     }
 
     pub fn extend(&mut self, other: Scene) {
@@ -225,6 +246,7 @@ impl Screen {
             height,
             commands: vec![],
             hits: vec![],
+            cursor: CursorIcon::Default,
         };
         out.quad(
             Rect {
